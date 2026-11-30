@@ -189,7 +189,12 @@ def resolve_worker_count(requested_jobs: int, task_count: int) -> int:
     return worker_count
 
 
-def initialize_worker(script_dir: str, fasta_path: str, distfile_dir: str) -> None:
+def initialize_worker(
+    script_dir: str,
+    fasta_path: str,
+    distfile_dir: str,
+    pdb_path: str,
+) -> None:
     init(
         "-hb_cen_soft -relax:default_repeats 5 "
         "-default_max_cycles 200 -out:level 100"
@@ -241,9 +246,7 @@ def initialize_worker(script_dir: str, fasta_path: str, distfile_dir: str) -> No
         distance_map=distance_map,
         distance_flags=distance_flags,
         sequence=sequence,
-        template_pose=pose_from_pdb(
-            str(Path(script_dir) / "pdb" / f"{signal_parameters.pdb_id}.pdb")
-        ),
+        template_pose=pose_from_pdb(pdb_path),
         sf_vdw=sf_vdw,
         min_mover=min_mover,
         min_mover1=min_mover1,
@@ -435,13 +438,22 @@ def main() -> None:
         raise ValueError("All --u-values values must be positive")
 
     fasta_path = str(Path(args.FASTA).resolve())
-    distfile_dir = str(Path("./distfile").resolve())
+    distfile_dir = (
+        Path(args.distfile_dir).resolve()
+        if args.distfile_dir
+        else Path("./distfile").resolve()
+    )
     signal_parameters = load_signal_parameters(Path(distfile_dir) / "p-parameters.txt")
     print("name", signal_parameters.name, "PDB", signal_parameters.pdb_id)
+    pdb_path = (
+        Path(args.pdb_file).resolve()
+        if args.pdb_file
+        else script_dir / "pdb" / f"{signal_parameters.pdb_id}.pdb"
+    )
 
     required_inputs = [
         Path(fasta_path),
-        script_dir / "pdb" / f"{signal_parameters.pdb_id}.pdb",
+        pdb_path,
         Path(distfile_dir) / f"Comentropy_{signal_parameters.name}.npy",
         Path(distfile_dir) / f"{signal_parameters.name}_altDM.npy",
         Path(distfile_dir) / f"{signal_parameters.name}_flag.npy",
@@ -459,7 +471,12 @@ def main() -> None:
     worker_count = resolve_worker_count(args.jobs, len(tasks))
 
     if worker_count == 1:
-        initialize_worker(str(script_dir), fasta_path, distfile_dir)
+        initialize_worker(
+            str(script_dir),
+            fasta_path,
+            str(distfile_dir),
+            str(pdb_path),
+        )
         for task in tasks:
             run_model_task(task)
         return
@@ -470,7 +487,7 @@ def main() -> None:
         max_workers=worker_count,
         mp_context=process_context,
         initializer=initialize_worker,
-        initargs=(str(script_dir), fasta_path, distfile_dir),
+        initargs=(str(script_dir), fasta_path, str(distfile_dir), str(pdb_path)),
     ) as executor:
         futures = {executor.submit(run_model_task, task): task for task in tasks}
         try:

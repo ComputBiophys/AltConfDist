@@ -34,6 +34,18 @@ def get_args(params: dict[str, Any]) -> argparse.Namespace:
         help="folder to store temp files",
     )
     parser.add_argument(
+        "--pdb-file",
+        type=str,
+        default=None,
+        help="initial PDB file; defaults to pdb/<PDBid>.pdb",
+    )
+    parser.add_argument(
+        "--distfile-dir",
+        type=str,
+        default=None,
+        help="Step 1 output directory; defaults to ./distfile",
+    )
+    parser.add_argument(
         "-n", type=int, dest="steps", default=1000, help="number of minimization steps"
     )
     parser.add_argument(

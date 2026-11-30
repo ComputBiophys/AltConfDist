@@ -14,6 +14,11 @@ from scipy.optimize import curve_fit
 from scipy.signal import argrelextrema, argrelmin
 
 LOGGER = logging.getLogger(__name__)
+NO_ALTERNATIVE_SIGNAL_EXIT_CODE = 3
+
+
+class NoAlternativeSignalsError(RuntimeError):
+    """Raised when the distance map contains no alternative signal."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,13 +26,12 @@ class AnalysisConfig:
     root: Path
     pdb_id: str
     chain_id: str
-    target_dm: str
+    pdb_path: Path
+    distogram_path: Path
+    output_dir: Path
+    signal_name: str
     gap_beg: int
     gap_end: int
-
-    @property
-    def signal_name(self) -> str:
-        return f"alt-{self.pdb_id}"
 
 
 @dataclass(slots=True)
@@ -51,6 +55,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("ChainID", type=str, help="protein chain ID")
     parser.add_argument(
         "targetDM", type=str, help="name of AF2 predicted DM---.pickle file"
+    )
+    parser.add_argument(
+        "--pdb-file",
+        type=Path,
+        default=None,
+        help="structure used as the initial conformation; defaults to pdb/<PDBid>.cif",
+    )
+    parser.add_argument(
+        "--af2-file",
+        type=Path,
+        default=None,
+        help="AlphaFold2 pickle containing the distogram",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="directory for Step 1 output files; defaults to distfile/",
+    )
+    parser.add_argument(
+        "--signal-name",
+        type=str,
+        default=None,
+        help="output prefix; defaults to alt-<PDBid>",
     )
     parser.add_argument(
         "gap_beg",
@@ -77,11 +105,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def parse_config(argv: list[str] | None = None) -> AnalysisConfig:
     args = build_parser().parse_args(argv)
+    root = Path(__file__).resolve().parent
     return AnalysisConfig(
-        root=Path(__file__).resolve().parent,
+        root=root,
         pdb_id=args.PDBid,
         chain_id=args.ChainID,
-        target_dm=args.targetDM,
+        pdb_path=args.pdb_file or root / "pdb" / f"{args.PDBid}.cif",
+        distogram_path=args.af2_file or root / "AF2_DM" / args.targetDM,
+        output_dir=args.output_dir or root / "distfile",
+        signal_name=args.signal_name or f"alt-{args.PDBid}",
         gap_beg=args.gap_beg,
         gap_end=args.gap_end,
     )
@@ -173,7 +205,7 @@ def load_predicted_distogram(
 def analyze_signals(config: AnalysisConfig) -> SignalAnalysisResult:
     name = config.signal_name
     probs, bin_edges = load_predicted_distogram(
-        config.root / "AF2_DM" / config.target_dm,
+        config.distogram_path,
         config.gap_beg,
         config.gap_end,
     )
@@ -193,9 +225,8 @@ def analyze_signals(config: AnalysisConfig) -> SignalAnalysisResult:
     peak_locations_apo = []
     apo_flags = np.zeros((protein_length, protein_length))
 
-    structure_path = config.root / "pdb" / f"{config.pdb_id}.cif"
     bb_coords_apo, one_letter_seq_apo = prepare_structure(
-        structure_path, config.chain_id
+        config.pdb_path, config.chain_id
     )
     LOGGER.info(
         "Analyzing %s chain %s: %d residues",
@@ -613,7 +644,9 @@ def analyze_signals(config: AnalysisConfig) -> SignalAnalysisResult:
 
     signal_count = len(peak_counts) + single_peak_signal_count
     if signal_count == 0:
-        raise RuntimeError("No alternative distance signals were identified")
+        raise NoAlternativeSignalsError(
+            f"No alternative distance signals were identified for {name}"
+        )
     p_last = round(last_signal_count / signal_count, 2)
     p_nl = round(signal_count / protein_length, 2)
     LOGGER.info(
@@ -651,6 +684,9 @@ def write_analysis_result(output_dir: Path, result: SignalAnalysisResult) -> Non
         f"{result.name}\n{result.p_last}\n{result.p_nl}",
         encoding="utf-8",
     )
+    signal_csv = output_dir / f"{result.name}_alternative_signals.csv"
+    result.signals.to_csv(signal_csv)
+    # Keep the historical filename for compatibility with earlier workflows.
     result.signals.to_csv(
         output_dir / f"{result.name}alternative signals_rec0_msaAll_rank005.csv"
     )
@@ -665,9 +701,13 @@ def write_analysis_result(output_dir: Path, result: SignalAnalysisResult) -> Non
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     config = parse_config(argv)
-    result = analyze_signals(config)
-    write_analysis_result(config.root / "distfile", result)
-    LOGGER.info("Wrote analysis outputs to %s", config.root / "distfile")
+    try:
+        result = analyze_signals(config)
+    except NoAlternativeSignalsError as error:
+        LOGGER.warning("%s", error)
+        raise SystemExit(NO_ALTERNATIVE_SIGNAL_EXIT_CODE) from error
+    write_analysis_result(config.output_dir, result)
+    LOGGER.info("Wrote analysis outputs to %s", config.output_dir)
 
 
 if __name__ == "__main__":
